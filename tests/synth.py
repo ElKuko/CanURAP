@@ -216,3 +216,72 @@ def quiet_noise(duration: float, sr: int = 22050, level: float = 1e-4, seed: int
     """Room tone: not digital silence, but no vocal energy either."""
     rng = np.random.default_rng(seed)
     return rng.normal(0.0, level, int(round(duration * sr)))
+
+
+@dataclass(frozen=True)
+class SongLine:
+    """Ground-truth boundaries of one line inside a synthetic stem."""
+
+    start: float
+    end: float
+    text: str
+
+
+def synth_song(
+    n_lines: int = 4,
+    sr: int = 22050,
+    gap: float = 0.9,
+    lead: float = 0.6,
+    tail: float = 0.6,
+    syllables_per_line: int = 8,
+    seed: int = 5,
+) -> tuple[np.ndarray, list[SongLine]]:
+    """A multi-line vocal stem with known line boundaries.
+
+    Models what Demucs hands the prep pipeline: bursts of rapping separated by
+    near-silence. The gaps are wide enough to be unambiguous line breaks, so
+    boundary detection can be asserted against exact ground truth.
+    """
+    rng = np.random.default_rng(seed)
+    chunks: list[np.ndarray] = [quiet_noise(lead, sr=sr, seed=seed)]
+    lines: list[SongLine] = []
+    t = lead
+
+    for i in range(n_lines):
+        # The lead must exceed default_syllables' +/-12 ms jitter, or the first
+        # syllable of a line lands at a negative sample index.
+        syllables = default_syllables(
+            n=syllables_per_line, lead_silence=0.05, seed=seed + i * 13
+        )
+        audio = render(syllables, sr=sr, tail_silence=0.05, seed=seed + i * 7 + 1)
+        chunks.append(audio)
+        duration = audio.size / sr
+        lines.append(SongLine(start=t, end=t + duration, text=f"line number {i}"))
+        t += duration
+
+        if i < n_lines - 1:
+            chunks.append(quiet_noise(gap, sr=sr, seed=seed + 100 + i))
+            t += gap
+
+    chunks.append(quiet_noise(tail, sr=sr, seed=seed + 999))
+    y = np.concatenate(chunks)
+
+    # Keep the noise floor genuinely inaudible relative to the singing so the
+    # activity threshold has real headroom, mirroring a clean vocal stem.
+    peak = float(np.max(np.abs(y)))
+    if peak > 0:
+        y = 0.9 * y / peak
+    return y, lines
+
+
+def to_lrc(lines: list[SongLine], offset_ms: int = 0) -> str:
+    """Render ground-truth lines as an LRC file."""
+    out = ["[ar:Test Artist]", "[ti:Test Song]"]
+    if offset_ms:
+        out.append(f"[offset:{offset_ms}]")
+    for line in lines:
+        start = line.start + offset_ms / 1000.0
+        minutes = int(start // 60)
+        seconds = start - minutes * 60
+        out.append(f"[{minutes:02d}:{seconds:05.2f}] {line.text}")
+    return "\n".join(out) + "\n"

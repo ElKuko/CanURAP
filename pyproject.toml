@@ -16,9 +16,15 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+# Stem separation for the offline prep pipeline. Pulls in torch (~2 GB), which
+# is why it is not a runtime dependency -- the game itself never needs it.
+prep = ["demucs>=4.0"]
+
+[project.scripts]
+canyourap-prep = "canyourap.prep.cli:main"
 
 [tool.setuptools]
-packages = ["canyourap"]
+packages = ["canyourap", "canyourap.prep"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

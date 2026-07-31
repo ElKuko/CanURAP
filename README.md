@@ -9,28 +9,120 @@ into that spec.
 
 ## Status
 
-This repository currently contains **step 2 of the spec's build order (§9)**: the
-scoring engine, as a pure function with tests. Nothing else is built yet.
+Steps 1 and 2 of the spec's build order (§9) are done: the offline prep pipeline
+and the scoring engine. There is no game yet — no recording, no UI.
 
 | Build step (§9) | State |
 |---|---|
-| 1. Prep pipeline CLI (Demucs → alignment → feature cache) | not started |
+| 1. **Prep pipeline CLI** (Demucs → boundaries → feature cache) | **done** |
 | 2. **Scoring module + unit tests** | **done** |
 | 3. Latency calibration + recording capture | not started |
 | 4. Frontend game loop | not started |
 | 5. Results screen + verse aggregation | aggregation done (`score_verse`), UI not started |
 | 6. Playtest and tune config | not started |
 
-The scoring math is proven correct first because everything else depends on it,
-and it needs no audio I/O, no Demucs and no browser to test.
-
 ## Install and run
 
 ```bash
 pip install -r requirements.txt
-python3 -m pytest          # 99 tests, ~17s
+python3 -m pytest          # 158 tests, ~17s
 python3 scripts/bench_scoring.py
 ```
+
+## Building your song library
+
+There is no upload page and no server. **A song library is a folder on your
+disk**, and you build it by running the prep CLI once per song — spec §7 puts
+end-user song upload explicitly out of scope for v1.
+
+For each song you need two inputs you supply yourself:
+
+1. **The audio file** — `.mp3`, `.wav`, `.flac`. The original mixed track.
+2. **The lyrics** — ideally a synced `.lrc` file (timestamps per line). Plain
+   `.txt` works, but then line boundaries have to be guessed; see below.
+
+```bash
+pip install demucs        # one-time, pulls in torch (~2 GB)
+
+python3 -m canyourap.prep \
+    --audio ~/Music/some-track.mp3 \
+    --lyrics ~/Music/some-track.lrc \
+    --out songs/some-track \
+    --title "Some Track" --artist "Some Artist" --bpm 92
+```
+
+That writes a **self-contained song folder** — this is the unit the game loads:
+
+```
+songs/some-track/
+  song.json               manifest: title, bpm, and every line's text + timing
+  instrumental.wav        what the player hears
+  vocals.wav              the reference stem (kept so you can re-prep)
+  line_000_features.npz   cached reference analysis, one file per line
+  line_001_features.npz
+  ...
+```
+
+Do the same for 2–3 songs and that folder *is* your library. Point the game at
+`songs/` when it exists.
+
+Reading a prepared song back:
+
+```python
+from canyourap import score_line
+from canyourap.prep import SongManifest
+
+song = SongManifest.load("songs/some-track")
+song.check_config()                      # refuses a cache built with other settings
+
+line = song.lines[0]
+print(line.text, line.start_ms, line.end_ms)
+score = score_line(player_chunk, song.load_features(line), sr=44100)
+```
+
+**Note on what you prep.** Demucs extracts a vocal stem from a commercial
+recording, so a song folder contains derived audio from a copyrighted track.
+`songs/` and all audio types are in `.gitignore` — keep them local and off the
+repo.
+
+### Where line boundaries come from
+
+This is the part that decides whether a prepared song is any good, and the three
+backends are not equally trustworthy:
+
+| `--align` | Needs | Quality |
+|---|---|---|
+| `lrc` | synced `.lrc` lyrics | **Best.** Real timestamps; ends trimmed back to where singing actually stops |
+| `bounds` | a JSON file you write | Exact, and tedious. `[{"start_ms":..,"end_ms":..}, ...]`, one per line |
+| `energy` | nothing | **Guessing.** Finds where singing happens, pairs regions with lyric lines in order |
+
+`auto` (the default) picks `lrc` when the lyrics are timed and falls back to
+`energy` when they are not. `energy` always emits a warning, because it knows
+*that* someone sang, never *which words* — one missed region and every later
+line is paired with the wrong lyric. On clean synthetic input it lands within
+40 ms of truth; on a real stem with ad-libs and backing vocals, check it.
+
+Spec §3.2 also allows a forced aligner (WhisperX/MFA) for untimed lyrics. That
+is the right long-term fix for `energy` and is **not built** — the backend seam
+is `_derive_bounds` in `canyourap/prep/pipeline.py`.
+
+### Prep options worth knowing
+
+```bash
+--stems DIR       skip Demucs; use vocals.wav + instrumental.wav you already have
+--align BACKEND   lrc | bounds | energy | auto
+--bounds FILE     hand-authored line windows
+--force           re-separate even if stems already exist
+--threshold-db    vocal-activity threshold, default -40 dB relative to stem peak
+--config FILE     ScoringConfig JSON to analyse with
+```
+
+Re-running prep on an existing folder reuses the stems, so retuning analysis
+settings or fixing lyrics costs seconds rather than a full Demucs pass.
+
+Prep prints a warning for any line the scorer will handle badly — a window with
+no vocal energy (unscoreable, always 0), fewer than two onsets (timing becomes a
+single sample), or overlapping windows. **Read them before playtesting a song.**
 
 ## Using it
 
@@ -183,6 +275,13 @@ canyourap/
   features.py    preprocessing, onsets, pitch, MFCC, RMS (§3.3)
   alignment.py   global offset, onset matching DP, DTW, time warp
   scoring.py     score_line / score_verse (§5)
+  prep/          offline song preparation (§3)
+    lyrics.py      LRC / plain-text parsing
+    separate.py    Demucs wrapper (subprocess, so torch stays optional)
+    segment.py     vocal-activity detection, line boundaries
+    pipeline.py    orchestration -> song folder
+    manifest.py    song.json read/write, feature-cache validation
+    cli.py         python -m canyourap.prep
 tests/
   synth.py       synthetic rap-like audio generator
 scripts/
@@ -191,8 +290,14 @@ scripts/
 
 ## Next
 
-Step 1 of §9 — the prep pipeline CLI (Demucs → forced alignment → cached
-features → `song.json`). Until it exists there is no real song to rap over, and
-the scorer has only ever been fed synthetic audio. Expect the config to need
-real tuning at that point, especially `onset_delta`, the silence thresholds and
-the MFCC cosine mapping, none of which have seen a human voice yet.
+Step 3 of §9 — latency calibration and mic capture. Two things from prep feed
+directly into it:
+
+- **`pad_ms` in the manifest** (default 500, per §4/§8.6) is the padding the
+  runtime should slice the player's mic with. The reference features are
+  extracted from the *unpadded* line, so a padded player chunk is longer than
+  its reference. The global offset search absorbs the shift, but the extra audio
+  is unmodelled — worth checking once real captures exist.
+- **Nothing here has met a human voice.** `onset_delta`, the silence thresholds,
+  the `-40 dB` activity threshold and the MFCC cosine mapping are all tuned
+  against synthetic audio. Expect to revisit them on the first real song.

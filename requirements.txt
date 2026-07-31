@@ -7,7 +7,11 @@ soundfile>=0.12
 # Tests.
 pytest>=8.0
 
-# The offline prep pipeline (spec §3) is not built yet. When it lands it also
-# needs `demucs` for stem separation and a forced aligner (WhisperX or MFA) for
-# line boundaries; both pull in torch, so they are deliberately kept out of the
-# runtime scoring dependencies.
+# The offline prep pipeline (spec §3) needs one extra package, and only for
+# stem separation:
+#
+#   pip install demucs
+#
+# It pulls in torch (~2 GB), so it stays out of the runtime dependencies -- the
+# game loads cached features and never separates anything. Prep also runs
+# without it if you pass pre-separated stems via --stems.

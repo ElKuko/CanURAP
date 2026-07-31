@@ -7,10 +7,35 @@ frozen; use `replace()` or `ScoringConfig.from_dict()` to derive variants.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Any
+
+# Config fields that change the *contents* of extracted features. Cached
+# reference features (spec §3.3) are only comparable to a player chunk analysed
+# with the same values, so the prep manifest records a fingerprint over these
+# and the loader refuses stale caches. Scoring-only knobs (weights, falloff
+# thresholds, the verse curve) are deliberately absent: those are meant to be
+# retuned during playtesting without re-running prep.
+FEATURE_CONFIG_FIELDS: tuple[str, ...] = (
+    "analysis_sr",
+    "hop_length",
+    "frame_length",
+    "rms_window_ms",
+    "highpass_hz",
+    "highpass_order",
+    "silence_peak_threshold",
+    "silence_rms_threshold",
+    "onset_delta",
+    "onset_backtrack",
+    "pitch_fmin_hz",
+    "pitch_fmax_hz",
+    "pitch_resolution",
+    "pitch_n_thresholds",
+    "n_mfcc",
+)
 
 
 @dataclass(frozen=True)
@@ -121,6 +146,17 @@ class ScoringConfig:
         """RMS window in samples, forced odd-safe and >= hop."""
         n = int(round(self.rms_window_ms / 1000.0 * self.analysis_sr))
         return max(n, self.hop_length)
+
+    # ---- Feature-cache identity -------------------------------------------
+    def feature_config(self) -> dict[str, Any]:
+        """The subset of settings that cached features depend on."""
+        data = self.to_dict()
+        return {name: data[name] for name in FEATURE_CONFIG_FIELDS}
+
+    def feature_fingerprint(self) -> str:
+        """Short digest of `feature_config`, stored in the song manifest."""
+        blob = json.dumps(self.feature_config(), sort_keys=True).encode("utf-8")
+        return hashlib.sha256(blob).hexdigest()[:16]
 
     # ---- Serialisation ----------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
