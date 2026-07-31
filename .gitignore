@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+venv/
+
+# Song library: stems and cached features are large and are rebuilt by the prep
+# pipeline. Manifests are small enough to track if you want them.
+songs/
+*.wav
+*.mp3
+*.flac
+*.npz

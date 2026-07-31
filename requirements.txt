@@ -1,0 +1,13 @@
+# Scoring engine (spec §6).
+numpy>=1.26
+scipy>=1.11
+librosa>=0.10.1
+soundfile>=0.12
+
+# Tests.
+pytest>=8.0
+
+# The offline prep pipeline (spec §3) is not built yet. When it lands it also
+# needs `demucs` for stem separation and a forced aligner (WhisperX or MFA) for
+# line boundaries; both pull in torch, so they are deliberately kept out of the
+# runtime scoring dependencies.
